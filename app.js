@@ -1400,6 +1400,11 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           stopFireworks();
         }
+
+        // Render VC eBook Library when entering library view
+        if (viewId === 'view-library' && window.VCLibrary) {
+          window.VCLibrary.renderLibraryShelf();
+        }
         
         setTimeout(() => {
           if (viewId === 'view-history') {
@@ -6929,22 +6934,26 @@ document.addEventListener('DOMContentLoaded', () => {
     const cCard = document.getElementById('admin-calendar-card');
     const uCard = document.getElementById('admin-users-card');
     const gCard = document.getElementById('admin-goals-card');
+    const vcCard = document.getElementById('admin-vc-library-card');
     
     if (isAdmin) {
       if (pCard) pCard.classList.remove('hidden');
       if (cCard) cCard.classList.remove('hidden');
       if (uCard) uCard.classList.remove('hidden');
       if (gCard) gCard.classList.remove('hidden');
+      if (vcCard) vcCard.classList.remove('hidden');
       renderWhitelist();
       renderCampaignTargetsEditor();
       renderAdminCalendarSchedule();
       renderUsersList();
       renderBlockGoals();
+      if (window.VCLibrary) window.VCLibrary.renderAdminVCBooksList();
     } else {
       if (pCard) pCard.classList.add('hidden');
       if (cCard) cCard.classList.add('hidden');
       if (uCard) uCard.classList.add('hidden');
       if (gCard) gCard.classList.add('hidden');
+      if (vcCard) vcCard.classList.add('hidden');
     }
   }
 
@@ -7745,6 +7754,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }, 50);
     }
+    if (window.VCLibrary) {
+      setTimeout(() => window.VCLibrary.handleDeepLink(), 100);
+    }
   }
   
   function showAuthOverlay() {
@@ -8119,6 +8131,7 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // Check admin status
     updateAdminCardsVisibility(bootUser.isAdmin);
+    if (window.VCLibrary) window.VCLibrary.handleDeepLink();
   } else {
     showAuthOverlay();
     updateCampaignTabVisibility();
@@ -8585,6 +8598,8 @@ document.addEventListener('DOMContentLoaded', () => {
   function checkCampaignMilestoneNotification(campaignId, globalHours) {
     if (isNaN(globalHours) || globalHours < 333) return;
     const cid = campaignId || 'campaign-1';
+    // Never fire milestone popups for ended or inactive campaigns
+    if (typeof isCampaignActiveToday === 'function' && !isCampaignActiveToday(cid)) return;
     const totalDaimoku = (globalHours * 1000000) / 333;
     const millionsDone = Math.floor(totalDaimoku / 1000000);
     if (millionsDone < 1) return;
@@ -8677,15 +8692,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Unified Milestone Checker (Campaign & Personal 1M, 2M, etc.)
   function checkAllMilestoneAnnouncements() {
-    // 1. Check all active campaigns
+    // 1. Check only currently active (non-expired) campaigns
     try {
-      if (typeof MockFirebase !== 'undefined' && MockFirebase.db) {
+      if (typeof MockFirebase !== 'undefined' && MockFirebase.db && MockFirebase.db.isCampaignsLoaded()) {
         const contributions = MockFirebase.db.getCampaignContributions() || [];
         const customCampaigns = MockFirebase.db.getCustomCampaigns() || [];
         const allCampaignIds = [...customCampaigns];
         if (allCampaignIds.length === 0) allCampaignIds.push('campaign-1');
         
         allCampaignIds.forEach(cid => {
+          if (typeof isCampaignActiveToday === 'function' && !isCampaignActiveToday(cid)) return;
           const cContribs = contributions.filter(item => item.campaignId === cid);
           const globalSecs = cContribs.reduce((sum, item) => sum + (Number(item.durationSeconds) || 0), 0);
           const globalHours = globalSecs / 3600;
@@ -9341,6 +9357,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
 
+
+  // VC eBook Library Admin Collapsible Listener
+  const btnToggleAdminVCLibrary = document.getElementById('btn-toggle-admin-vc-library');
+  const adminVCLibraryContent = document.getElementById('admin-vc-library-content');
+  const adminVCLibraryCard = document.getElementById('admin-vc-library-card');
+  if (btnToggleAdminVCLibrary && adminVCLibraryContent && adminVCLibraryCard) {
+    btnToggleAdminVCLibrary.addEventListener('click', () => {
+      adminVCLibraryContent.classList.toggle('collapsed');
+      adminVCLibraryCard.classList.toggle('open');
+    });
+  }
 
   // SGI Block Goals Collapsible and Admin Listeners
   const btnToggleAdminGoals = document.getElementById('btn-toggle-admin-goals');
