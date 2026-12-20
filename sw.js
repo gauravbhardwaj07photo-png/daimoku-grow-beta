@@ -1,4 +1,4 @@
-const CACHE_NAME = 'daimoku-grow-v148';
+const CACHE_NAME = 'daimoku-grow-v150';
 const ASSETS = [
   './',
   './index.html',

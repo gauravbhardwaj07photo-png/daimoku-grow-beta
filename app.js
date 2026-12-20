@@ -458,7 +458,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnApplyCustomTime = document.getElementById('btn-apply-custom-time');
   const timerTimeDisplay = document.getElementById('timer-time-display');
   const timerStateLabel = document.getElementById('timer-state-label');
-  const timerPersonalSelect = document.getElementById('timer-personal-select');
+  const timerPersonalSelect = document.getElementById('timer-personal-select'); // legacy fallback
+  const timerTargetPicker = document.getElementById('timer-target-picker');
+  const timerTargetTrigger = document.getElementById('timer-target-trigger');
+  const timerTargetDropdown = document.getElementById('timer-target-dropdown');
+  let selectedTimerTargetIds = [];
   const timerCampaignSelect = document.getElementById('timer-campaign-select');
   const dashboardMiniTimer = document.getElementById('dashboard-mini-timer');
   const dashboardMiniTimerTime = document.getElementById('dashboard-mini-timer-time');
@@ -474,7 +478,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const logHours = document.getElementById('log-hours');
   const logMinutes = document.getElementById('log-minutes');
   const logDateInput = document.getElementById('log-date');
-  const manualPersonalSelect = document.getElementById('manual-personal-select');
+  const manualPersonalSelect = document.getElementById('manual-personal-select'); // legacy fallback
+  const manualTargetPicker = document.getElementById('manual-target-picker');
+  const manualTargetTrigger = document.getElementById('manual-target-trigger');
+  const manualTargetDropdown = document.getElementById('manual-target-dropdown');
+  let selectedManualTargetIds = [];
   const manualCampaignSelect = document.getElementById('manual-campaign-select');
 
   // Targets view elements
@@ -585,13 +593,15 @@ document.addEventListener('DOMContentLoaded', () => {
       localStorage.removeItem('daimoku_active_timer');
       return;
     }
+    const activeIds = getSelectedTimerTargetIds();
     const timerData = {
       state: timerState,
       type: timerType,
       startTime: timerStartTime,
       accumulated: timerAccumulatedPaused,
       target: countdownTargetSeconds,
-      personalTargetId: timerPersonalSelect ? timerPersonalSelect.value : null,
+      personalTargetIds: activeIds,
+      personalTargetId: activeIds[0] || null,
       lastActiveTime: Date.now()
     };
     localStorage.setItem('daimoku_active_timer', JSON.stringify(timerData));
@@ -610,9 +620,12 @@ document.addEventListener('DOMContentLoaded', () => {
           
           if (elapsedSecs >= 5) {
             // Restore target selections so the auto-saved session is credited correctly
-            if (timerPersonalSelect) timerPersonalSelect.value = t.personalTargetId || '';
+            const restoredIds = Array.isArray(t.personalTargetIds)
+              ? t.personalTargetIds
+              : (t.personalTargetId ? [t.personalTargetId] : []);
+            setSelectedTimerTargetIds(restoredIds);
             saveChantSession(elapsedSecs, t.type);
-            if (timerPersonalSelect) timerPersonalSelect.value = ''; // Reset selection
+            setSelectedTimerTargetIds([]); // Reset selection
             
             const mins = Math.floor(elapsedSecs / 60);
             const secs = elapsedSecs % 60;
@@ -2123,6 +2136,7 @@ document.addEventListener('DOMContentLoaded', () => {
     timerState = 'running';
     timerStartTime = Date.now();
     requestWakeLock();
+    closeTargetPickerDropdowns();
     
     // Play silent background audio loop and initialize Lock Screen Media Session
     if (timerMediaAudio) {
@@ -2276,7 +2290,8 @@ document.addEventListener('DOMContentLoaded', () => {
     btnApplyCustomTime.disabled = false;
     
     // Reset selected target and campaign dropdowns
-    if (timerPersonalSelect) timerPersonalSelect.value = '';
+    setSelectedTimerTargetIds([]);
+    closeTargetPickerDropdowns();
     if (timerCampaignSelect) timerCampaignSelect.value = '';
     
     // Hide dashboard mini timer
@@ -2363,11 +2378,12 @@ document.addEventListener('DOMContentLoaded', () => {
     
     if (actualDuration <= 0) return;
     
-    const personalTargetId = timerPersonalSelect ? timerPersonalSelect.value : null;
+    const personalTargetIds = getSelectedTimerTargetIds();
+    const personalTargetId = personalTargetIds[0] || null;
     
-    if (personalTargetId) {
-      accumulateTimeToTarget(personalTargetId, actualDuration);
-    }
+    personalTargetIds.forEach(tId => {
+      accumulateTimeToTarget(tId, actualDuration);
+    });
     
     // Automatically contribute to all active campaigns for this user's block
     const currentUser = MockFirebase.auth.getCurrentUser();
@@ -2412,6 +2428,7 @@ document.addEventListener('DOMContentLoaded', () => {
       date: now.toISOString(),
       durationSeconds: actualDuration,
       method: method,
+      personalTargetIds: [...personalTargetIds],
       personalTargetId: personalTargetId,
       campaignId: primaryCampaignId,
       targetId: personalTargetId // fallback
@@ -2586,11 +2603,12 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     
-    const personalTargetId = manualPersonalSelect ? manualPersonalSelect.value : null;
+    const personalTargetIds = getSelectedManualTargetIds();
+    const personalTargetId = personalTargetIds[0] || null;
     
-    if (personalTargetId) {
-      accumulateTimeToTarget(personalTargetId, totalSecs);
-    }
+    personalTargetIds.forEach(tId => {
+      accumulateTimeToTarget(tId, totalSecs);
+    });
     
     // Automatically contribute to all active campaigns for this user's block on the logged date
     const currentUser = MockFirebase.auth.getCurrentUser();
@@ -2634,6 +2652,7 @@ document.addEventListener('DOMContentLoaded', () => {
       date: sessionDateString,
       durationSeconds: totalSecs,
       method: 'manual',
+      personalTargetIds: [...personalTargetIds],
       personalTargetId: personalTargetId,
       campaignId: primaryCampaignId,
       targetId: personalTargetId // fallback
@@ -2670,7 +2689,8 @@ document.addEventListener('DOMContentLoaded', () => {
     logMinutes.value = 15;
     logMinutes.disabled = false;
     logMinutes.title = '';
-    if (manualPersonalSelect) manualPersonalSelect.value = '';
+    setSelectedManualTargetIds([]);
+    closeTargetPickerDropdowns();
     if (manualCampaignSelect) manualCampaignSelect.value = '';
     
     alert(`Successfully logged ${hrs}h ${mins}m!`);
@@ -2863,18 +2883,35 @@ document.addEventListener('DOMContentLoaded', () => {
             methodIcon = '<i class="fa-solid fa-pen-to-square" title="Manual Log"></i>';
           }
           
+          const sessionTargetIds = Array.isArray(session.personalTargetIds) && session.personalTargetIds.length > 0
+            ? session.personalTargetIds
+            : (session.personalTargetId ? [session.personalTargetId] : (session.targetId && !String(session.targetId).startsWith('campaign_') ? [session.targetId] : []));
+          const sessionTargetNames = sessionTargetIds.map(tid => {
+            const tObj = (state.targets || []).find(t => t.id === tid);
+            if (tObj) return tObj.text;
+            const oObj = (state.karmaObstacles || []).find(o => o.id === tid);
+            if (oObj) return oObj.obstacle;
+            return null;
+          }).filter(Boolean);
+          const targetBadgesHtml = sessionTargetNames.length > 0
+            ? `<div class="session-targets-badges">${sessionTargetNames.map(n => `<span class="session-target-pill" title="${escapeHTML(n)}"><i class="fa-solid fa-bullseye" style="font-size: 9px;"></i> ${escapeHTML(n)}</span>`).join('')}</div>`
+            : '';
+
           const sessionItem = document.createElement('div');
           sessionItem.className = 'day-session-item';
           
           sessionItem.innerHTML = `
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <span style="color: var(--primary); font-size: 13px;">${methodIcon}</span>
-              <div>
-                <span style="font-weight: 700; color: var(--text-main); font-size: 12.5px;">${durationText}</span>
-                <span style="color: var(--text-muted); font-size: 11px; margin-left: 6px;">at ${timeString}</span>
+            <div style="display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1;">
+              <span style="color: var(--primary); font-size: 13px; margin-top: 2px;">${methodIcon}</span>
+              <div style="min-width: 0; flex: 1;">
+                <div>
+                  <span style="font-weight: 700; color: var(--text-main); font-size: 12.5px;">${durationText}</span>
+                  <span style="color: var(--text-muted); font-size: 11px; margin-left: 6px;">at ${timeString}</span>
+                </div>
+                ${targetBadgesHtml}
               </div>
             </div>
-            <button class="btn-delete-log" data-id="${session.id}" title="Delete session" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px 6px; font-size: 12px; opacity: 0.65; transition: opacity 0.2s, color 0.2s;">
+            <button class="btn-delete-log" data-id="${session.id}" title="Delete session" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px 6px; font-size: 12px; opacity: 0.65; transition: opacity 0.2s, color 0.2s; flex-shrink: 0;">
               <i class="fa-regular fa-trash-can"></i>
             </button>
           `;
@@ -2999,19 +3036,32 @@ document.addEventListener('DOMContentLoaded', () => {
       const deleted = state.sessions[idx];
       state.sessions.splice(idx, 1);
       
-      // Reduce associated target accumulated time if set
-      const personalTargetId = deleted.personalTargetId || (deleted.targetId && !deleted.targetId.startsWith('campaign_') ? deleted.targetId : null);
-      const campaignId = deleted.campaignId || (deleted.targetId && deleted.targetId.startsWith('campaign_') ? deleted.targetId.replace('campaign_', '') : null);
+      // Reduce associated target(s) accumulated time if set
+      const fallbackSingleTargetId = deleted.personalTargetId || (deleted.targetId && !String(deleted.targetId).startsWith('campaign_') ? deleted.targetId : null);
+      const personalTargetIds = Array.isArray(deleted.personalTargetIds) && deleted.personalTargetIds.length > 0
+        ? deleted.personalTargetIds
+        : (fallbackSingleTargetId ? [fallbackSingleTargetId] : []);
+      const campaignId = deleted.campaignId || (deleted.targetId && String(deleted.targetId).startsWith('campaign_') ? deleted.targetId.replace('campaign_', '') : null);
 
-      if (personalTargetId) {
-        const target = state.targets.find(t => t.id === personalTargetId);
+      personalTargetIds.forEach(tId => {
+        const target = state.targets.find(t => t.id === tId);
         if (target) {
           target.accumulatedSeconds = Math.max(0, target.accumulatedSeconds - deleted.durationSeconds);
           if (target.completed && target.type === 'hours' && target.accumulatedSeconds < target.targetSeconds) {
             target.completed = false;
           }
+          return;
         }
-      }
+        if (state.karmaObstacles) {
+          const obstacle = state.karmaObstacles.find(o => o.id === tId);
+          if (obstacle) {
+            obstacle.accumulatedSeconds = Math.max(0, obstacle.accumulatedSeconds - deleted.durationSeconds);
+            if (obstacle.completed && obstacle.accumulatedSeconds < (obstacle.targetHours * 3600)) {
+              obstacle.completed = false;
+            }
+          }
+        }
+      });
 
       if (campaignId) {
         const currentUser = MockFirebase.auth.getCurrentUser();
@@ -3617,7 +3667,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         ctx.textAlign = 'center';
         ctx.fillStyle = '#6a8470';
-        ctx.font = "bold 15px -apple-system, sans-serif";
+        ctx.font = "bold 16.5px -apple-system, sans-serif";
         ctx.fillText("⏳  TIME REMAINING", canvasW / 2, t1Y + 34);
 
         ctx.fillStyle = '#14331c';
@@ -3786,7 +3836,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Big Percentage inside or across Bucket
         ctx.textAlign = 'center';
         ctx.fillStyle = waterH > bktH * 0.5 ? '#ffffff' : '#14331c';
-        ctx.font = "bold 38px -apple-system, sans-serif";
+        ctx.font = "900 44px -apple-system, sans-serif";
         ctx.fillText(progressPercentDisplay, bktX + bktW / 2, bktY + bktH / 2);
 
         // --- Target Milestone Markers (Right of Bucket) ---
@@ -3804,16 +3854,16 @@ document.addEventListener('DOMContentLoaded', () => {
           const isReached = progressPercent >= m.pct;
 
           // Milestone Container
-          ctx.fillStyle = isReached ? '#e8f5e9' : '#f9faf7';
+          ctx.fillStyle = isReached ? '#ecfdf5' : '#f9faf7';
           drawCanvasRoundRect(ctx, markX, my - 16, markW, 52, 12, true, false);
-          ctx.strokeStyle = isReached ? '#66bb6a' : 'rgba(0,0,0,0.08)';
-          ctx.lineWidth = isReached ? 1.8 : 1;
+          ctx.strokeStyle = isReached ? '#10b981' : 'rgba(0,0,0,0.08)';
+          ctx.lineWidth = isReached ? 2.2 : 1.2;
           drawCanvasRoundRect(ctx, markX, my - 16, markW, 52, 12, false, true);
 
           // Milestone Label & Value
           ctx.textAlign = 'left';
           ctx.fillStyle = isReached ? '#2e7d32' : '#334e38';
-          ctx.font = "bold 14.5px -apple-system, sans-serif";
+          ctx.font = "bold 15.5px -apple-system, sans-serif";
           ctx.fillText(`${m.icon}  ${m.label}`, markX + 14, my + 4);
 
           ctx.textAlign = 'right';
@@ -3823,7 +3873,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
           ctx.textAlign = 'left';
           ctx.fillStyle = '#6a8470';
-          ctx.font = "500 11.5px -apple-system, sans-serif";
+          ctx.font = "600 12.5px -apple-system, sans-serif";
           ctx.fillText(`(~${formatDaimokuCount(Number(m.hrs), true)})`, markX + 34, my + 24);
         });
 
@@ -3832,45 +3882,45 @@ document.addEventListener('DOMContentLoaded', () => {
         const statBoxW = (mainCardW - 54) / 2;
         const statBoxH = 125;
 
-        // Stat Box 1: Total Chanted
-        ctx.fillStyle = '#f9faf7';
-        drawCanvasRoundRect(ctx, mainCardX + 22, statBoxY, statBoxW, statBoxH, 18, true, false);
-        ctx.strokeStyle = 'rgba(0,0,0,0.07)';
-        ctx.lineWidth = 1.2;
-        drawCanvasRoundRect(ctx, mainCardX + 22, statBoxY, statBoxW, statBoxH, 18, false, true);
+        // Stat Box 1: Total Chanted (Highlighted Mint/Emerald)
+        ctx.fillStyle = '#f0fdf4';
+        drawCanvasRoundRect(ctx, mainCardX + 20, statBoxY, statBoxW, statBoxH + 10, 18, true, false);
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 2;
+        drawCanvasRoundRect(ctx, mainCardX + 20, statBoxY, statBoxW, statBoxH + 10, 18, false, true);
 
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#55705a';
-        ctx.font = "bold 13.5px -apple-system, sans-serif";
-        ctx.fillText("💧  DAIMOKU IN BUCKET", mainCardX + 38, statBoxY + 34);
+        ctx.fillStyle = '#166534';
+        ctx.font = "bold 14px -apple-system, sans-serif";
+        ctx.fillText("💧  DAIMOKU IN BUCKET", mainCardX + 36, statBoxY + 32);
 
-        ctx.fillStyle = '#14331c';
-        ctx.font = "bold 28px -apple-system, sans-serif";
-        ctx.fillText(`${globalHours.toFixed(1)} hrs`, mainCardX + 38, statBoxY + 74);
+        ctx.fillStyle = '#14532d';
+        ctx.font = "900 36px -apple-system, sans-serif";
+        ctx.fillText(`${globalHours.toFixed(1)} hrs`, mainCardX + 36, statBoxY + 76);
 
-        ctx.fillStyle = '#2e7d32';
-        ctx.font = "600 14px -apple-system, sans-serif";
-        ctx.fillText(`~${formatDaimokuCount(globalHours, true)} Daimoku`, mainCardX + 38, statBoxY + 102);
+        ctx.fillStyle = '#15803d';
+        ctx.font = "700 15px -apple-system, sans-serif";
+        ctx.fillText(`~${formatDaimokuCount(globalHours, true)} Daimoku`, mainCardX + 36, statBoxY + 108);
 
-        // Stat Box 2: Water Remaining
-        ctx.fillStyle = '#fff9ef';
-        drawCanvasRoundRect(ctx, mainCardX + 32 + statBoxW, statBoxY, statBoxW, statBoxH, 18, true, false);
-        ctx.strokeStyle = '#e6be78';
-        ctx.lineWidth = 1.5;
-        drawCanvasRoundRect(ctx, mainCardX + 32 + statBoxW, statBoxY, statBoxW, statBoxH, 18, false, true);
+        // Stat Box 2: Water Remaining (Highlighted Warm Amber/Gold)
+        ctx.fillStyle = '#fffbeb';
+        drawCanvasRoundRect(ctx, mainCardX + 34 + statBoxW, statBoxY, statBoxW, statBoxH + 10, 18, true, false);
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 2;
+        drawCanvasRoundRect(ctx, mainCardX + 34 + statBoxW, statBoxY, statBoxW, statBoxH + 10, 18, false, true);
 
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#b76e1c';
-        ctx.font = "bold 13.5px -apple-system, sans-serif";
-        ctx.fillText("⏳  REMAINING TO FILL", mainCardX + 48 + statBoxW, statBoxY + 34);
+        ctx.fillStyle = '#92400e';
+        ctx.font = "bold 14px -apple-system, sans-serif";
+        ctx.fillText("⏳  REMAINING TO FILL", mainCardX + 50 + statBoxW, statBoxY + 32);
 
-        ctx.fillStyle = '#c87a1e';
-        ctx.font = "bold 28px -apple-system, sans-serif";
-        ctx.fillText(`${remainingHours.toFixed(1)} hrs`, mainCardX + 48 + statBoxW, statBoxY + 74);
+        ctx.fillStyle = '#b45309';
+        ctx.font = "900 36px -apple-system, sans-serif";
+        ctx.fillText(`${remainingHours.toFixed(1)} hrs`, mainCardX + 50 + statBoxW, statBoxY + 76);
 
-        ctx.fillStyle = '#87510d';
-        ctx.font = "600 14px -apple-system, sans-serif";
-        ctx.fillText(`~${formatDaimokuCount(remainingHours, true)} Daimoku`, mainCardX + 48 + statBoxW, statBoxY + 102);
+        ctx.fillStyle = '#d97706';
+        ctx.font = "700 15px -apple-system, sans-serif";
+        ctx.fillText(`~${formatDaimokuCount(remainingHours, true)} Daimoku`, mainCardX + 50 + statBoxW, statBoxY + 108);
 
         // Footer Guidance Quote
         const footerY = 1030;
@@ -4248,134 +4298,278 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Populate drop-down selectors
-  function populateTargetDropdowns() {
-    if (!timerPersonalSelect || !manualPersonalSelect) return;
-    const prevTimerPersonal = timerPersonalSelect.value;
-    const prevManualPersonal = manualPersonalSelect.value;
-    
-    timerPersonalSelect.innerHTML = '<option value="">-- General Chanting (None) --</option>';
-    manualPersonalSelect.innerHTML = '<option value="">-- General Chanting (None) --</option>';
-    
-    const activeTargets = state.targets.filter(t => !t.completed);
-    const determinationsGroup = document.createElement('optgroup');
-    determinationsGroup.label = "Determinations";
-    activeTargets.forEach(t => {
-      const option = document.createElement('option');
-      option.value = t.id;
-      const hrsText = t.type === 'hours' ? ` (${(t.accumulatedSeconds/3600).toFixed(1)}h/${t.targetSeconds/3600}h)` : '';
-      option.textContent = t.text + hrsText;
-      determinationsGroup.appendChild(option);
-    });
-    
-    const karmaGroup = document.createElement('optgroup');
-    karmaGroup.label = "Karma Alchemist Vault";
-    const activeObstacles = (state.karmaObstacles || []).filter(o => !o.completed);
-    activeObstacles.forEach(o => {
-      const option = document.createElement('option');
-      option.value = o.id;
-      const hrsText = ` (${(o.accumulatedSeconds/3600).toFixed(1)}h/${o.targetHours}h)`;
-      option.textContent = o.obstacle + hrsText;
-      karmaGroup.appendChild(option);
-    });
-    
-    if (activeTargets.length > 0) {
-      timerPersonalSelect.appendChild(determinationsGroup.cloneNode(true));
-      manualPersonalSelect.appendChild(determinationsGroup.cloneNode(true));
-    }
-    if (activeObstacles.length > 0) {
-      timerPersonalSelect.appendChild(karmaGroup.cloneNode(true));
-      manualPersonalSelect.appendChild(karmaGroup.cloneNode(true));
-    }
-    
-    // Restore selections
-    timerPersonalSelect.value = prevTimerPersonal;
-    manualPersonalSelect.value = prevManualPersonal;
-    
-    updateTargetPaceHint('timer-personal-select', 'timer-target-pace-tip');
-    updateTargetPaceHint('manual-personal-select', 'manual-target-pace-tip');
+  function getSelectedTimerTargetIds() {
+    return Array.isArray(selectedTimerTargetIds) ? [...selectedTimerTargetIds] : [];
   }
 
-  function updateTargetPaceHint(selectId, tipId) {
-    const select = document.getElementById(selectId);
-    const tip = document.getElementById(tipId);
-    if (!select || !tip) return;
-    
-    const targetId = select.value;
-    if (!targetId) {
-      tip.style.display = 'none';
-      tip.textContent = '';
+  function setSelectedTimerTargetIds(ids) {
+    selectedTimerTargetIds = Array.isArray(ids) ? [...new Set(ids.filter(Boolean))] : [];
+    syncTargetPickerUI('timer');
+  }
+
+  function getSelectedManualTargetIds() {
+    return Array.isArray(selectedManualTargetIds) ? [...selectedManualTargetIds] : [];
+  }
+
+  function setSelectedManualTargetIds(ids) {
+    selectedManualTargetIds = Array.isArray(ids) ? [...new Set(ids.filter(Boolean))] : [];
+    syncTargetPickerUI('manual');
+  }
+
+  function closeTargetPickerDropdowns() {
+    if (timerTargetDropdown && timerTargetTrigger) {
+      timerTargetDropdown.classList.add('hidden');
+      timerTargetTrigger.setAttribute('aria-expanded', 'false');
+    }
+    if (manualTargetDropdown && manualTargetTrigger) {
+      manualTargetDropdown.classList.add('hidden');
+      manualTargetTrigger.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function getTargetDisplayLabelById(id) {
+    const t = (state.targets || []).find(item => item.id === id);
+    if (t) return t.text;
+    const o = (state.karmaObstacles || []).find(item => item.id === id);
+    if (o) return o.obstacle;
+    return null;
+  }
+
+  function syncTargetPickerUI(mode) {
+    const isTimer = mode === 'timer';
+    const trigger = isTimer ? timerTargetTrigger : manualTargetTrigger;
+    const dropdown = isTimer ? timerTargetDropdown : manualTargetDropdown;
+    const tipId = isTimer ? 'timer-target-pace-tip' : 'manual-target-pace-tip';
+    const ids = isTimer ? selectedTimerTargetIds : selectedManualTargetIds;
+
+    if (trigger) {
+      const summaryEl = trigger.querySelector('.multi-target-summary');
+      if (summaryEl) {
+        if (ids.length === 0) {
+          summaryEl.textContent = '-- General Chanting (None) --';
+        } else if (ids.length === 1) {
+          summaryEl.textContent = getTargetDisplayLabelById(ids[0]) || '1 Target Selected';
+        } else {
+          const names = ids.map(getTargetDisplayLabelById).filter(Boolean);
+          summaryEl.textContent = `${ids.length} Targets: ${names.join(', ')}`;
+        }
+      }
+    }
+
+    if (dropdown) {
+      const checkboxes = dropdown.querySelectorAll('input[type="checkbox"][data-target-id]');
+      checkboxes.forEach(cb => {
+        const tid = cb.getAttribute('data-target-id');
+        const checked = ids.includes(tid);
+        cb.checked = checked;
+        const opt = cb.closest('.multi-target-option');
+        if (opt) opt.classList.toggle('selected', checked);
+      });
+    }
+
+    updateTargetPaceHint(mode, tipId);
+  }
+
+  function renderTargetPickerDropdown(mode) {
+    const isTimer = mode === 'timer';
+    const dropdown = isTimer ? timerTargetDropdown : manualTargetDropdown;
+    if (!dropdown) return;
+
+    const activeTargets = (state.targets || []).filter(t => !t.completed);
+    const activeObstacles = (state.karmaObstacles || []).filter(o => !o.completed);
+    const validIds = new Set([...activeTargets.map(t => t.id), ...activeObstacles.map(o => o.id)]);
+
+    if (isTimer) {
+      selectedTimerTargetIds = selectedTimerTargetIds.filter(id => validIds.has(id));
+    } else {
+      selectedManualTargetIds = selectedManualTargetIds.filter(id => validIds.has(id));
+    }
+
+    const currentIds = isTimer ? selectedTimerTargetIds : selectedManualTargetIds;
+    dropdown.innerHTML = '';
+
+    if (activeTargets.length === 0 && activeObstacles.length === 0) {
+      dropdown.innerHTML = '<div style="padding: 10px; font-size: 12px; color: var(--text-muted); text-align: center;">No active determinations or targets yet.</div>';
+      syncTargetPickerUI(mode);
       return;
     }
-    
-    const t = state.targets.find(item => item.id === targetId);
-    if (!t || t.type !== 'hours') {
-      tip.style.display = 'none';
-      tip.textContent = '';
-      return;
+
+    const actionsBar = document.createElement('div');
+    actionsBar.className = 'multi-target-actions';
+    actionsBar.innerHTML = `
+      <span style="font-size: 10.5px; color: var(--text-muted); font-weight: 600;">Select one or more targets</span>
+      <button type="button" class="multi-target-clear-btn">Clear (General)</button>
+    `;
+    actionsBar.querySelector('.multi-target-clear-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isTimer) {
+        setSelectedTimerTargetIds([]);
+        if (timerState === 'running' || timerState === 'paused') saveActiveTimer();
+      } else {
+        setSelectedManualTargetIds([]);
+      }
+    });
+    dropdown.appendChild(actionsBar);
+
+    const buildOption = (id, titleText, metaText) => {
+      const label = document.createElement('label');
+      label.className = 'multi-target-option' + (currentIds.includes(id) ? ' selected' : '');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.setAttribute('data-target-id', id);
+      cb.checked = currentIds.includes(id);
+      cb.addEventListener('change', () => {
+        const list = isTimer ? selectedTimerTargetIds : selectedManualTargetIds;
+        if (cb.checked) {
+          if (!list.includes(id)) list.push(id);
+        } else {
+          const idx = list.indexOf(id);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+        syncTargetPickerUI(mode);
+        if (isTimer && (timerState === 'running' || timerState === 'paused')) {
+          saveActiveTimer();
+        }
+      });
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'multi-target-option-text';
+      textWrap.textContent = titleText;
+      if (metaText) {
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'multi-target-option-meta';
+        metaSpan.textContent = metaText;
+        textWrap.appendChild(metaSpan);
+      }
+
+      label.appendChild(cb);
+      label.appendChild(textWrap);
+      return label;
+    };
+
+    if (activeTargets.length > 0) {
+      const grp = document.createElement('div');
+      grp.className = 'multi-target-group-label';
+      grp.textContent = 'Determinations';
+      dropdown.appendChild(grp);
+      activeTargets.forEach(t => {
+        const meta = t.type === 'hours' ? `${(t.accumulatedSeconds / 3600).toFixed(1)}h / ${t.targetSeconds / 3600}h` : 'Ongoing Determination';
+        dropdown.appendChild(buildOption(t.id, t.text, meta));
+      });
     }
-    
+
+    if (activeObstacles.length > 0) {
+      const grp = document.createElement('div');
+      grp.className = 'multi-target-group-label';
+      grp.textContent = 'Karma Alchemist Vault';
+      dropdown.appendChild(grp);
+      activeObstacles.forEach(o => {
+        const meta = `${(o.accumulatedSeconds / 3600).toFixed(1)}h / ${o.targetHours}h`;
+        dropdown.appendChild(buildOption(o.id, o.obstacle, meta));
+      });
+    }
+
+    syncTargetPickerUI(mode);
+  }
+
+  // Populate drop-down selectors
+  function populateTargetDropdowns() {
+    renderTargetPickerDropdown('timer');
+    renderTargetPickerDropdown('manual');
+  }
+
+  function formatSingleTargetPaceTip(t) {
+    if (!t || t.type !== 'hours') return null;
+
     if (t.deadline) {
       const deadlineDate = new Date(t.deadline + 'T23:59:59');
       const now = new Date();
       const diffMs = deadlineDate.getTime() - now.getTime();
       const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-      
+
       if (diffDays > 0) {
         const remainingHours = Math.max(0, (t.targetSeconds - t.accumulatedSeconds) / 3600);
         const minutesNeeded = Math.round((remainingHours * 60) / diffDays);
-        
+
         if (remainingHours <= 0) {
-          tip.style.display = 'block';
-          tip.style.color = '#4caf50';
-          tip.innerHTML = `<i class="fa-solid fa-check"></i> Goal reached!`;
+          return { color: '#4caf50', html: `<i class="fa-solid fa-check"></i> Goal reached!` };
         } else if (minutesNeeded > 1440) {
-          tip.style.display = 'block';
-          tip.style.color = 'var(--accent-danger)';
-          tip.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Requires >24h/day`;
+          return { color: 'var(--accent-danger)', html: `<i class="fa-solid fa-triangle-exclamation"></i> Requires >24h/day` };
         } else if (minutesNeeded > 0) {
           const formatMins = minutesNeeded >= 60 ? `${Math.floor(minutesNeeded / 60)}h ${minutesNeeded % 60}m` : `${minutesNeeded}m`;
-          
           const todayStr = new Date().toISOString().split('T')[0];
           const chantedTodaySeconds = state.sessions
-            .filter(s => (s.personalTargetId === t.id || s.targetId === t.id) && s.date.split('T')[0] === todayStr)
+            .filter(s => ((Array.isArray(s.personalTargetIds) && s.personalTargetIds.includes(t.id)) || s.personalTargetId === t.id || s.targetId === t.id) && s.date.split('T')[0] === todayStr)
             .reduce((sum, s) => sum + s.durationSeconds, 0);
           const chantedTodayMinutes = Math.round(chantedTodaySeconds / 60);
           const remainingMinutesToday = Math.max(0, minutesNeeded - chantedTodayMinutes);
-          
-          tip.style.display = 'block';
-          tip.style.color = 'var(--primary)';
+
           if (remainingMinutesToday <= 0) {
-            tip.innerHTML = `<i class="fa-solid fa-circle-check"></i> Today's target (${formatMins}) met! 🎉`;
-          } else {
-            tip.innerHTML = `<i class="fa-regular fa-clock"></i> Target: ${formatMins}/day (${remainingMinutesToday}m left today)`;
+            return { color: 'var(--primary)', html: `<i class="fa-solid fa-circle-check"></i> Today's target (${formatMins}) met! 🎉` };
           }
-        } else {
-          tip.style.display = 'none';
+          return { color: 'var(--primary)', html: `<i class="fa-regular fa-clock"></i> Target: ${formatMins}/day (${remainingMinutesToday}m left today)` };
         }
+        return null;
       } else {
         const remainingHours = Math.max(0, (t.targetSeconds - t.accumulatedSeconds) / 3600);
-        tip.style.display = 'block';
         if (remainingHours <= 0) {
-          tip.style.color = '#4caf50';
-          tip.innerHTML = `<i class="fa-solid fa-check"></i> Completed!`;
-        } else {
-          tip.style.color = 'var(--accent-danger)';
-          tip.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> Deadline passed! (${remainingHours.toFixed(1)}h left)`;
+          return { color: '#4caf50', html: `<i class="fa-solid fa-check"></i> Completed!` };
         }
+        return { color: 'var(--accent-danger)', html: `<i class="fa-solid fa-circle-exclamation"></i> Deadline passed! (${remainingHours.toFixed(1)}h left)` };
       }
     } else {
-      tip.style.display = 'block';
-      tip.style.color = 'var(--text-muted)';
-      
       const createdTime = parseInt(t.id);
       const daysElapsed = Math.max(1, Math.ceil((Date.now() - createdTime) / (24 * 60 * 60 * 1000)));
       const averageSecondsPerDay = t.accumulatedSeconds / daysElapsed;
       const avgMinutesPerDay = Math.round(averageSecondsPerDay / 60);
-      let avgText = avgMinutesPerDay >= 60 ? `${Math.floor(avgMinutesPerDay / 60)}h ${avgMinutesPerDay % 60}m/day` : `${avgMinutesPerDay}m/day`;
-      
-      tip.innerHTML = `<i class="fa-solid fa-circle-info"></i> Pace: ${avgText} (No deadline set)`;
+      const avgText = avgMinutesPerDay >= 60 ? `${Math.floor(avgMinutesPerDay / 60)}h ${avgMinutesPerDay % 60}m/day` : `${avgMinutesPerDay}m/day`;
+      return { color: 'var(--text-muted)', html: `<i class="fa-solid fa-circle-info"></i> Pace: ${avgText} (No deadline set)` };
     }
+  }
+
+  function updateTargetPaceHint(modeOrSelectId, tipId) {
+    const tip = document.getElementById(tipId);
+    if (!tip) return;
+
+    const isTimer = modeOrSelectId === 'timer' || modeOrSelectId === 'timer-personal-select';
+    const targetIds = isTimer ? getSelectedTimerTargetIds() : getSelectedManualTargetIds();
+    if (!targetIds || targetIds.length === 0) {
+      tip.style.display = 'none';
+      tip.innerHTML = '';
+      return;
+    }
+
+    if (targetIds.length === 1) {
+      const t = state.targets.find(item => item.id === targetIds[0]);
+      const info = formatSingleTargetPaceTip(t);
+      if (!info) {
+        tip.style.display = 'none';
+        tip.innerHTML = '';
+        return;
+      }
+      tip.style.display = 'block';
+      tip.style.color = info.color;
+      tip.innerHTML = info.html;
+      return;
+    }
+
+    const lines = [];
+    targetIds.forEach(tid => {
+      const t = state.targets.find(item => item.id === tid);
+      const info = formatSingleTargetPaceTip(t);
+      if (t && info) {
+        const shortName = t.text.length > 26 ? t.text.slice(0, 26) + '...' : t.text;
+        lines.push(`<div style="color:${info.color}; margin-top:2px;"><strong>${escapeHTML(shortName)}:</strong> ${info.html}</div>`);
+      }
+    });
+
+    if (lines.length === 0) {
+      tip.style.display = 'none';
+      tip.innerHTML = '';
+      return;
+    }
+    tip.style.display = 'block';
+    tip.innerHTML = lines.join('');
   }
 
   // Render Targets View lists
@@ -6182,7 +6376,12 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
 
           <!-- Highlighted Path to Victory & Countdown Showcase Card -->
-          <div class="campaign-pace-highlight-card">
+          <div style="margin-top: 14px;">
+              <button class="btn btn-primary btn-share-campaign btn-card-direct-share" data-campaign-id="${selectedCampaignId}" style="width: 100%; height: 46px; display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; font-size: 14px; border-radius: 12px; box-shadow: 0 4px 14px rgba(46,125,50,0.25); cursor: pointer;">
+                <i class="fa-solid fa-share-nodes"></i> Share Campaign Card
+              </button>
+            </div>
+            <div class="campaign-pace-highlight-card">
             <div class="campaign-pace-header">
               <div class="campaign-pace-title">
                 <span style="background: var(--primary); color: #fff; width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; box-shadow: 0 2px 6px rgba(var(--primary-rgb), 0.4);">
@@ -6334,39 +6533,148 @@ document.addEventListener('DOMContentLoaded', () => {
               </form>
               
               <!-- Recent Coordinator Entries Table -->
-              <div class="coordinator-entries-list" style="margin-top: 12px; border-top: 1px dashed rgba(255,255,255,0.08); padding-top: 8px;">
-                <span style="font-size: 10.5px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; display: block; margin-bottom: 6px;">
-                  <i class="fa-solid fa-list-check"></i> Recent On-Behalf Submissions (${currentUser.block} Block):
-                </span>
+              <div class="coordinator-entries-list" style="margin-top: 14px; border-top: 1px dashed rgba(46,125,50,0.2); padding-top: 10px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                  <span style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">
+                    <i class="fa-solid fa-list-check" style="color: #2e7d32; margin-right: 4px;"></i> On-Behalf Submissions (${currentUser.block} Block):
+                  </span>
+                </div>
                 ${(() => {
                   const userBlock = (currentUser && currentUser.block ? currentUser.block : '').toLowerCase();
                   const coordEntries = campaignContribs.filter(c => c.isCoordinatorEntry && (c.block || '').toLowerCase() === userBlock);
                   if (coordEntries.length === 0) {
-                    return `<div style="font-size: 11px; color: var(--text-muted); font-style: italic; padding: 2px 0;">No on-behalf hours logged for ${currentUser.block} Block yet.</div>`;
+                    return `<div style="font-size: 11.5px; color: var(--text-muted); font-style: italic; padding: 4px 0;">No on-behalf hours logged for ${currentUser.block} Block yet.</div>`;
                   }
-                  return coordEntries.map(entry => {
-                    const totSec = Number(entry.durationSeconds) || 0;
-                    const entryHrs = Math.floor(totSec / 3600);
-                    const entryMins = Math.round((totSec % 3600) / 60);
-                    const timeFormatted = entryHrs > 0 && entryMins > 0 
-                      ? `${entryHrs}h ${entryMins}m` 
-                      : (entryHrs > 0 ? `${entryHrs} hrs` : `${entryMins} mins`);
+
+                  // 1. Sort descending by date (latest date first)
+                  coordEntries.sort((a, b) => {
+                    const dateA = new Date(a.date).getTime() || 0;
+                    const dateB = new Date(b.date).getTime() || 0;
+                    if (dateB !== dateA) return dateB - dateA;
+                    return (b.id || '').localeCompare(a.id || '');
+                  });
+
+                  // 2. Group by date YMD
+                  const dateGroups = {};
+                  const dateOrder = [];
+                  const now = new Date();
+                  const todayYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                  const yest = new Date(Date.now() - 86400000);
+                  const yestYMD = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(yest.getDate()).padStart(2, '0')}`;
+
+                  let totalBlockCoordSecs = 0;
+                  let thisWeekSecs = 0;
+                  const startOfWeek = new Date();
+                  startOfWeek.setDate(startOfWeek.getDate() - ((startOfWeek.getDay() + 6) % 7)); // Monday start
+                  startOfWeek.setHours(0, 0, 0, 0);
+
+                  coordEntries.forEach(entry => {
+                    const durSec = Number(entry.durationSeconds) || 0;
+                    totalBlockCoordSecs += durSec;
+                    const entryDate = new Date(entry.date);
+                    if (entryDate >= startOfWeek) {
+                      thisWeekSecs += durSec;
+                    }
+
+                    const dKey = (entry.date ? entry.date.split('T')[0] : '') || 'Unknown Date';
+                    if (!dateGroups[dKey]) {
+                      dateGroups[dKey] = {
+                        key: dKey,
+                        date: isNaN(entryDate.getTime()) ? null : entryDate,
+                        entries: [],
+                        totalSeconds: 0
+                      };
+                      dateOrder.push(dKey);
+                    }
+                    dateGroups[dKey].entries.push(entry);
+                    dateGroups[dKey].totalSeconds += durSec;
+                  });
+
+                  const totalBlockHrs = (totalBlockCoordSecs / 3600).toFixed(1);
+                  const weekBlockHrs = (thisWeekSecs / 3600).toFixed(1);
+
+                  let summaryBar = `
+                    <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(46, 125, 50, 0.08); padding: 7px 10px; border-radius: 8px; margin-bottom: 8px; font-size: 11px;">
+                      <span style="color: var(--text-main); font-weight: 600;">
+                        <i class="fa-solid fa-layer-group" style="color: #2e7d32; margin-right: 4px;"></i> Total: <strong style="color: #2e7d32;">${totalBlockHrs} hrs</strong> (${coordEntries.length} entries)
+                      </span>
+                      <span style="color: var(--text-muted); font-size: 10.5px;">
+                        This Week: <strong style="color: var(--primary);">${weekBlockHrs} hrs</strong>
+                      </span>
+                    </div>
+                  `;
+
+                  const groupsHTML = dateOrder.map((dKey, idx) => {
+                    const group = dateGroups[dKey];
+                    const isToday = (dKey === todayYMD);
+                    const isYest = (dKey === yestYMD);
+                    const shouldOpen = isToday || idx === 0;
+
+                    let dayBadge = '';
+                    if (isToday) {
+                      dayBadge = '<span style="font-size: 9.5px; font-weight: 700; background: var(--primary); color: #fff; padding: 1.5px 6px; border-radius: 8px; margin-left: 4px;">Today</span>';
+                    } else if (isYest) {
+                      dayBadge = '<span style="font-size: 9.5px; font-weight: 600; background: rgba(0,0,0,0.06); color: var(--text-muted); padding: 1.5px 6px; border-radius: 8px; margin-left: 4px;">Yesterday</span>';
+                    }
+
+                    let formattedDateLabel = dKey;
+                    if (group.date) {
+                      formattedDateLabel = group.date.toLocaleDateString(undefined, { 
+                        weekday: 'short', 
+                        month: 'short', 
+                        day: 'numeric' 
+                      });
+                    }
+
+                    const grpHrs = Math.floor(group.totalSeconds / 3600);
+                    const grpMins = Math.round((group.totalSeconds % 3600) / 60);
+                    const grpTimeFormatted = grpHrs > 0 && grpMins > 0 
+                      ? `${grpHrs}h ${grpMins}m` 
+                      : (grpHrs > 0 ? `${grpHrs} hrs` : `${grpMins} mins`);
+
+                    const entriesHTML = group.entries.map(entry => {
+                      const totSec = Number(entry.durationSeconds) || 0;
+                      const entryHrs = Math.floor(totSec / 3600);
+                      const entryMins = Math.round((totSec % 3600) / 60);
+                      const timeFormatted = entryHrs > 0 && entryMins > 0 
+                        ? `${entryHrs}h ${entryMins}m` 
+                        : (entryHrs > 0 ? `${entryHrs} hrs` : `${entryMins} mins`);
+
+                      return `
+                        <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 9px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 3px; font-size: 11.5px;">
+                          <div style="min-width: 0; flex: 1; padding-right: 6px;">
+                            <strong style="color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: 170px; vertical-align: bottom;">${entry.onBehalfOf || 'Member'}</strong>: 
+                            <span style="color: var(--primary); font-weight: 700; margin-left: 4px;">${timeFormatted}</span>
+                          </div>
+                          <button class="btn-delete-coord-entry" data-id="${entry.id || ''}" data-date="${entry.date}" data-duration="${entry.durationSeconds}" data-email="${entry.userEmail}" title="Delete entry" style="background: none; border: none; color: var(--accent-danger); cursor: pointer; padding: 3px 5px; font-size: 11px; flex-shrink: 0;"><i class="fa-regular fa-trash-can"></i></button>
+                        </div>
+                      `;
+                    }).join('');
 
                     return `
-                      <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: rgba(255,255,255,0.02); border-radius: 6px; margin-bottom: 4px; font-size: 12px;">
-                        <div>
-                          <strong style="color: var(--text-main);">${entry.onBehalfOf || 'Member'}</strong>: 
-                          <span style="color: var(--primary); font-weight: 700;">${timeFormatted}</span>
-                          <span style="color: var(--text-muted); font-size: 10.5px; margin-left: 6px;">(${entry.date.split('T')[0]})</span>
+                      <div class="coord-day-group" style="margin-bottom: 6px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: rgba(0,0,0,0.015);">
+                        <div class="coord-day-header" data-target="coord-day-${selectedCampaignId}-${dKey}" style="display: flex; justify-content: space-between; align-items: center; padding: 6px 9px; cursor: pointer; background: rgba(46, 125, 50, 0.05); user-select: none;">
+                          <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+                            <i class="fa-solid fa-chevron-down coord-day-chevron" style="font-size: 9px; color: var(--text-muted); transition: transform 0.2s; transform: ${shouldOpen ? 'rotate(0deg)' : 'rotate(-90deg)'};"></i>
+                            <strong style="font-size: 11.5px; color: var(--text-main);">${formattedDateLabel}</strong>
+                            ${dayBadge}
+                            <span style="font-size: 10px; color: var(--text-muted);">(${group.entries.length})</span>
+                          </div>
+                          <div style="font-size: 11.5px; font-weight: 800; color: var(--primary); white-space: nowrap; margin-left: 8px;">
+                            ${grpTimeFormatted}
+                          </div>
                         </div>
-                        <button class="btn-delete-coord-entry" data-id="${entry.id || ''}" data-date="${entry.date}" data-duration="${entry.durationSeconds}" data-email="${entry.userEmail}" style="background: none; border: none; color: var(--accent-danger); cursor: pointer; padding: 4px;"><i class="fa-regular fa-trash-can"></i></button>
+                        <div id="coord-day-${selectedCampaignId}-${dKey}" class="coord-day-body" style="display: ${shouldOpen ? 'flex' : 'none'}; flex-direction: column; gap: 2px; padding: 6px 8px; background: rgba(255,255,255,0.01);">
+                          ${entriesHTML}
+                        </div>
                       </div>
                     `;
                   }).join('');
+
+                  return summaryBar + groupsHTML;
                 })()}
               </div>
-            </div>
-          ` : ''}
+            </div>` : ''}
         </div>
       `;
     });
@@ -7775,16 +8083,33 @@ document.addEventListener('DOMContentLoaded', () => {
     logDateInput.addEventListener('change', populateTargetDropdowns);
   }
   
-  if (timerPersonalSelect) {
-    timerPersonalSelect.addEventListener('change', () => {
-      updateTargetPaceHint('timer-personal-select', 'timer-target-pace-tip');
+  if (timerTargetTrigger && timerTargetDropdown) {
+    timerTargetTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = timerTargetDropdown.classList.contains('hidden');
+      closeTargetPickerDropdowns();
+      if (willOpen) {
+        timerTargetDropdown.classList.remove('hidden');
+        timerTargetTrigger.setAttribute('aria-expanded', 'true');
+      }
     });
   }
-  if (manualPersonalSelect) {
-    manualPersonalSelect.addEventListener('change', () => {
-      updateTargetPaceHint('manual-personal-select', 'manual-target-pace-tip');
+  if (manualTargetTrigger && manualTargetDropdown) {
+    manualTargetTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = manualTargetDropdown.classList.contains('hidden');
+      closeTargetPickerDropdowns();
+      if (willOpen) {
+        manualTargetDropdown.classList.remove('hidden');
+        manualTargetTrigger.setAttribute('aria-expanded', 'true');
+      }
     });
   }
+  document.addEventListener('click', (e) => {
+    if (timerTargetPicker && !timerTargetPicker.contains(e.target) && manualTargetPicker && !manualTargetPicker.contains(e.target)) {
+      closeTargetPickerDropdowns();
+    }
+  });
   
   // Check session status on boot
   const bootUser = MockFirebase.auth.getCurrentUser();
@@ -8000,12 +8325,15 @@ document.addEventListener('DOMContentLoaded', () => {
     celebrationCanvas = document.getElementById('celebration-canvas');
     if (!celebrationCanvas) return;
     celebrationCtx = celebrationCanvas.getContext('2d');
+    isCelebrationActive = true;
     
     const dpr = window.devicePixelRatio || 1;
     celebrationCanvas.width = window.innerWidth * dpr;
     celebrationCanvas.height = window.innerHeight * dpr;
     celebrationCtx.scale(dpr, dpr);
     
+    celebrationCanvas.style.width = window.innerWidth + 'px';
+    celebrationCanvas.style.height = window.innerHeight + 'px';
     celebrationCanvas.style.display = 'block';
     
     celebrationParticles = [];
@@ -8094,6 +8422,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function stopFireworksGracefully() {
+    isCelebrationActive = false;
     celebrationRockets = [];
     setTimeout(() => {
       if (celebrationAnimationId) {
@@ -8271,28 +8600,43 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function showMilestoneAnnouncement(milestoneMillion) {
+  function showMilestoneAnnouncement(milestoneMillion, type = 'campaign', isPreview = false) {
     const modal = document.getElementById('campaign-milestone-modal');
     const headline = document.getElementById('milestone-announce-headline');
     const subtext = document.getElementById('milestone-announce-subtext');
     if (!modal) return;
 
+    if (typeof playGong === 'function') {
+      playGong();
+    }
+
     if (headline) {
       headline.innerHTML = `
-        <div style="font-size: clamp(38px, 11vw, 48px); font-weight: 900; line-height: 1; letter-spacing: -0.5px; background: linear-gradient(135deg, #f59e0b 0%, #d97706 60%, #b45309 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; filter: drop-shadow(0 2px 8px rgba(217, 119, 6, 0.25)); font-family: var(--font-serif);">
+        <div style="font-size: clamp(38px, 11vw, 50px); font-weight: 900; line-height: 1; letter-spacing: -0.5px; background: linear-gradient(135deg, #f59e0b 0%, #d97706 60%, #b45309 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; filter: drop-shadow(0 2px 8px rgba(217, 119, 6, 0.25)); font-family: var(--font-serif);">
           ${milestoneMillion} MILLION
         </div>
-        <div style="font-size: 20px; font-weight: 800; letter-spacing: 1.5px; color: var(--primary); text-transform: uppercase; margin-top: 5px;">
+        <div style="font-size: 20px; font-weight: 800; letter-spacing: 1.5px; color: var(--primary); text-transform: uppercase; margin-top: 6px;">
           DAIMOKU DONE!
         </div>
       `;
     }
     if (subtext) {
-      subtext.textContent = `Tremendous victory milestone achieved together across all blocks! Let's keep chanting towards our campaign victory goal!`;
+      if (type === 'personal') {
+        subtext.textContent = `A magnificent personal victory! You have chanted over ${milestoneMillion} Million Daimoku (${milestoneMillion * 333} hours)! Daisaku Ikeda teaches: "Those who chant Nam-myoho-renge-kyo are the happiest and strongest people in the world." 🌸`;
+      } else {
+        subtext.textContent = `Tremendous victory milestone achieved together across all blocks! We have reached ${milestoneMillion} Million Daimoku! Let's keep chanting towards total victory! 🦁🌸`;
+      }
     }
 
     modal.style.display = 'flex';
     modal.classList.remove('hidden');
+
+    const card = modal.querySelector('.badge-unlock-card');
+    if (card) {
+      card.style.animation = 'none';
+      void card.offsetWidth;
+      card.style.animation = '';
+    }
 
     if (typeof startFireworks === 'function') {
       startFireworks('legendary');
@@ -8300,6 +8644,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function dismissMilestoneAnnouncement() {
+    isCelebrationActive = false;
     const modal = document.getElementById('campaign-milestone-modal');
     if (modal) {
       modal.style.display = 'none';
@@ -8329,6 +8674,51 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   }
+
+  // Unified Milestone Checker (Campaign & Personal 1M, 2M, etc.)
+  function checkAllMilestoneAnnouncements() {
+    // 1. Check all active campaigns
+    try {
+      if (typeof MockFirebase !== 'undefined' && MockFirebase.db) {
+        const contributions = MockFirebase.db.getCampaignContributions() || [];
+        const customCampaigns = MockFirebase.db.getCustomCampaigns() || [];
+        const allCampaignIds = [...customCampaigns];
+        if (allCampaignIds.length === 0) allCampaignIds.push('campaign-1');
+        
+        allCampaignIds.forEach(cid => {
+          const cContribs = contributions.filter(item => item.campaignId === cid);
+          const globalSecs = cContribs.reduce((sum, item) => sum + (Number(item.durationSeconds) || 0), 0);
+          const globalHours = globalSecs / 3600;
+          checkCampaignMilestoneNotification(cid, globalHours);
+        });
+      }
+    } catch (e) {
+      console.warn("Campaign milestone check error:", e);
+    }
+
+    // 2. Check personal total Daimoku (333h = 1M, 666h = 2M)
+    try {
+      if (typeof state !== 'undefined' && state && state.totalSeconds) {
+        const personalHours = state.totalSeconds / 3600;
+        const personalDaimoku = (personalHours * 1000000) / 333;
+        const personalMillions = Math.floor(personalDaimoku / 1000000);
+        if (personalMillions >= 1) {
+          for (let m = 1; m <= personalMillions; m++) {
+            const storageKey = `daimoku_personal_milestone_${m}M_announced`;
+            if (!localStorage.getItem(storageKey)) {
+              localStorage.setItem(storageKey, 'true');
+              showMilestoneAnnouncement(m, 'personal');
+              break;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("Personal milestone check error:", e);
+    }
+  }
+
+  
 
   function checkNewAchievements() {
     if (!state.unlockedAchievements) {
@@ -8656,6 +9046,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Listen for real-time Firebase database changes (contributions & general state)
   window.addEventListener('db-contributions-updated', () => {
+    checkAllMilestoneAnnouncements();
     console.log("Firebase sync: contributions updated.");
     const user = MockFirebase.auth.getCurrentUser();
     if (user) {
